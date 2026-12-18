@@ -1,0 +1,489 @@
+HTML
+
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Atrapa la manzana</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 12px;
+      background: #0f172a;
+      color: #f8fafc;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      padding: 12px;
+    }
+    .hud {
+      width: min(520px, 100%);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.16);
+      border-radius: 12px;
+      padding: 10px 14px;
+      font-weight: 700;
+      font-size: 15px;
+    }
+    .hud button {
+      background: #f97316;
+      color: #fff;
+      border: 0;
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .hud button:hover { background: #ea580c; }
+    canvas {
+      width: min(520px, 100%);
+      height: auto;
+      aspect-ratio: 4 / 3;
+      border-radius: 16px;
+      border: 3px solid rgba(255, 255, 255, 0.25);
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+      background: #bae6fd;
+      display: block;
+    }
+    .touch-controls {
+      display: flex;
+      gap: 16px;
+    }
+    .touch-controls button {
+      width: 84px;
+      height: 52px;
+      border-radius: 12px;
+      border: 0;
+      background: #334155;
+      color: #fff;
+      font-size: 22px;
+      font-weight: 800;
+      cursor: pointer;
+      user-select: none;
+    }
+    .touch-controls button:active { background: #f97316; }
+    .hint { font-size: 13px; color: #cbd5e1; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="hud">
+    <div>Puntos: <span id="score">0</span></div>
+    <div>Vidas: <span id="lives">❤️❤️❤️</span></div>
+    <div>Récord: <span id="best">0</span></div>
+    <button id="restartBtn" type="button">Reiniciar</button>
+  </div>
+
+  <canvas id="game" width="600" height="450"></canvas>
+
+  <div class="touch-controls">
+    <button id="leftBtn" type="button" aria-label="Izquierda">←</button>
+    <button id="rightBtn" type="button" aria-label="Derecha">→</button>
+  </div>
+  <div class="hint">Usa <b>← / →</b> o <b>A / D</b> para mover al gatito</div>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+    const scoreEl = document.getElementById("score");
+    const livesEl = document.getElementById("lives");
+    const bestEl = document.getElementById("best");
+    const restartBtn = document.getElementById("restartBtn");
+
+    let audioCtx = null;
+    function getAudio() {
+      if (!audioCtx) {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (AudioContext) audioCtx = new AudioContext();
+      }
+      if (audioCtx && audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+      return audioCtx;
+    }
+
+    function playCatchSound() {
+      const ac = getAudio();
+      if (!ac) return;
+      const now = ac.currentTime;
+      const notes = [587.33, 880, 1174.66]; // D5, A5, D6
+      notes.forEach((freq, i) => {
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = i === 0 ? "triangle" : "sine";
+        const t = now + i * 0.055;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.exponentialRampToValueAtTime(0.14, t + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.18);
+        osc.connect(gain);
+        gain.connect(ac.destination);
+        osc.start(t);
+        osc.stop(t + 0.2);
+      });
+    }
+
+    function playMissSound() {
+      const ac = getAudio();
+      if (!ac) return;
+      const now = ac.currentTime;
+      const osc = ac.createOscillator();
+      const gain = ac.createGain();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(240, now);
+      osc.frequency.exponentialRampToValueAtTime(110, now + 0.22);
+      gain.gain.setValueAtTime(0.09, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      osc.connect(gain);
+      gain.connect(ac.destination);
+      osc.start(now);
+      osc.stop(now + 0.25);
+    }
+
+    const keys = { left: false, right: false };
+    window.addEventListener("keydown", (e) => {
+      if (e.code === "ArrowLeft" || e.code === "KeyA") keys.left = true;
+      if (e.code === "ArrowRight" || e.code === "KeyD") keys.right = true;
+    });
+    window.addEventListener("keyup", (e) => {
+      if (e.code === "ArrowLeft" || e.code === "KeyA") keys.left = false;
+      if (e.code === "ArrowRight" || e.code === "KeyD") keys.right = false;
+    });
+
+    function bindHold(btn, prop) {
+      const on = (e) => { e.preventDefault(); keys[prop] = true; };
+      const off = () => { keys[prop] = false; };
+      btn.addEventListener("pointerdown", on);
+      window.addEventListener("pointerup", off);
+      btn.addEventListener("pointerleave", off);
+    }
+    bindHold(document.getElementById("leftBtn"), "left");
+    bindHold(document.getElementById("rightBtn"), "right");
+
+    let bestScore = Number(localStorage.getItem("atrapa_manzana_best") || 0);
+    bestEl.textContent = bestScore;
+
+    const cat = {
+      x: canvas.width / 2,
+      y: canvas.height - 54,
+      speed: 7.2,
+      facing: 1,
+      happyTimer: 0,
+      runPhase: 0
+    };
+
+    const apple = {
+      x: 300,
+      y: -25,
+      r: 20,
+      speed: 3.4
+    };
+
+    let score = 0;
+    let lives = 3;
+    let gameOver = false;
+    const particles = [];
+    const popups = [];
+
+    function resetApple() {
+      apple.x = 36 + Math.random() * (canvas.width - 72);
+      apple.y = -28;
+      apple.speed = Math.min(9.5, 3.4 + score * 0.14);
+    }
+
+    function restartGame() {
+      score = 0;
+      lives = 3;
+      gameOver = false;
+      cat.x = canvas.width / 2;
+      cat.happyTimer = 0;
+      particles.length = 0;
+      popups.length = 0;
+      scoreEl.textContent = score;
+      livesEl.textContent = "❤️❤️❤️";
+      resetApple();
+    }
+    restartBtn.addEventListener("click", restartGame);
+    canvas.addEventListener("click", () => {
+      getAudio();
+      if (gameOver) restartGame();
+    });
+
+    function spawnCatchEffects(x, y) {
+      for (let i = 0; i < 16; i++) {
+        const angle = (Math.PI * 2 * i) / 16 + Math.random() * 0.3;
+        const spd = 1.8 + Math.random() * 3.8;
+        particles.push({
+          x, y,
+          vx: Math.cos(angle) * spd,
+          vy: Math.sin(angle) * spd - 1.5,
+          life: 1,
+          size: 4 + Math.random() * 5,
+          color: i % 3 === 0 ? "#fde047" : i % 3 === 1 ? "#fb7185" : "#38bdf8"
+        });
+      }
+      popups.push({ x, y: y - 24, vy: -1.4, life: 1, text: "+1" });
+    }
+
+    function drawBackground() {
+      const sky = ctx.createLinearGradient(0, 0, 0, canvas.height);
+      sky.addColorStop(0, "#7dd3fc");
+      sky.addColorStop(0.68, "#e0f2fe");
+      sky.addColorStop(0.68, "#f8fafc");
+      sky.addColorStop(1, "#cbd5e1");
+      ctx.fillStyle = sky;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Montañas árticas
+      ctx.fillStyle = "#93c5fd";
+      ctx.beginPath();
+      ctx.moveTo(0, 306);
+      ctx.lineTo(120, 185);
+      ctx.lineTo(250, 306);
+      ctx.lineTo(390, 165);
+      ctx.lineTo(540, 306);
+      ctx.lineTo(600, 225);
+      ctx.lineTo(600, 306);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    function drawApple() {
+      ctx.save();
+      ctx.translate(apple.x, apple.y);
+
+      // Tallo y hoja
+      ctx.strokeStyle = "#5c3a21";
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(0, -apple.r + 3);
+      ctx.quadraticCurveTo(2, -apple.r - 10, 6, -apple.r - 13);
+      ctx.stroke();
+
+      ctx.fillStyle = "#22c55e";
+      ctx.beginPath();
+      ctx.ellipse(10, -apple.r - 7, 9, 4.5, -0.45, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Cuerpo
+      ctx.fillStyle = "#ef4444";
+      ctx.beginPath();
+      ctx.arc(0, 0, apple.r, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Brillo
+      ctx.fillStyle = "rgba(255,255,255,0.45)";
+      ctx.beginPath();
+      ctx.ellipse(-7, -6, 4.5, 8, -0.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function drawCat() {
+      const happy = cat.happyTimer > 0;
+      const t = cat.happyTimer / 28;
+      const hop = happy ? -Math.sin(t * Math.PI) * 24 : 0;
+      const squash = happy ? 1 + Math.sin(t * Math.PI * 2) * 0.12 : 1;
+
+      ctx.save();
+      ctx.translate(cat.x, cat.y + hop);
+      ctx.scale(cat.facing * squash, 2 - squash);
+
+      // Cola animada
+      const tailWag = happy
+        ? Math.sin(performance.now() * 0.045) * 0.75
+        : Math.sin(cat.runPhase) * 0.22;
+      ctx.save();
+      ctx.translate(-22, 6);
+      ctx.rotate(tailWag);
+      ctx.strokeStyle = "#f97316";
+      ctx.lineWidth = 8;
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(-18, -14, -14, -30);
+      ctx.stroke();
+      ctx.restore();
+
+      // Cuerpo
+      ctx.fillStyle = "#fb923c";
+      ctx.beginPath();
+      ctx.ellipse(0, 12, 26, 20, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Cabeza
+      ctx.fillStyle = "#f97316";
+      ctx.beginPath();
+      ctx.arc(0, -10, 23, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Orejas
+      ctx.beginPath();
+      ctx.moveTo(-18, -22); ctx.lineTo(-22, -40); ctx.lineTo(-5, -30);
+      ctx.moveTo(18, -22);  ctx.lineTo(22, -40);  ctx.lineTo(5, -30);
+      ctx.fill();
+
+      // Ojos
+      ctx.strokeStyle = "#0f172a";
+      ctx.fillStyle = "#0f172a";
+      ctx.lineWidth = 2.6;
+      if (happy) {
+        // Ojitos felices cerrados
+        ctx.beginPath();
+        ctx.arc(-9, -12, 5, Math.PI, 0);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(9, -12, 5, Math.PI, 0);
+        ctx.stroke();
+
+        // Mejillas
+        ctx.fillStyle = "rgba(244, 63, 94, 0.55)";
+        ctx.beginPath();
+        ctx.arc(-14, -4, 4.5, 0, Math.PI * 2);
+        ctx.arc(14, -4, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.beginPath();
+        ctx.arc(-8, -12, 3.6, 0, Math.PI * 2);
+        ctx.arc(8, -12, 3.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Nariz y boca
+      ctx.fillStyle = "#be123c";
+      ctx.beginPath();
+      ctx.moveTo(0, -5); ctx.lineTo(-4, -9); ctx.lineTo(4, -9);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      if (happy) {
+        ctx.arc(0, -4, 7, 0, Math.PI);
+        ctx.fill();
+      } else {
+        ctx.arc(-4, -4, 4, 0, Math.PI);
+        ctx.arc(4, -4, 4, 0, Math.PI);
+        ctx.stroke();
+      }
+
+      ctx.restore();
+    }
+
+    function update() {
+      if (gameOver) return;
+
+      if (keys.left) {
+        cat.x -= cat.speed;
+        cat.facing = -1;
+        cat.runPhase += 0.32;
+      }
+      if (keys.right) {
+        cat.x += cat.speed;
+        cat.facing = 1;
+        cat.runPhase += 0.32;
+      }
+      cat.x = Math.max(36, Math.min(canvas.width - 36, cat.x));
+
+      if (cat.happyTimer > 0) cat.happyTimer--;
+
+      apple.y += apple.speed;
+
+      const dx = apple.x - cat.x;
+      const dy = apple.y - (cat.y - 12);
+      if (Math.hypot(dx, dy) < apple.r + 30) {
+        score += 1;
+        scoreEl.textContent = score;
+        if (score > bestScore) {
+          bestScore = score;
+          bestEl.textContent = bestScore;
+          localStorage.setItem("atrapa_manzana_best", bestScore);
+        }
+        cat.happyTimer = 28;
+        playCatchSound();
+        spawnCatchEffects(apple.x, apple.y);
+        resetApple();
+      } else if (apple.y - apple.r > canvas.height) {
+        lives -= 1;
+        livesEl.textContent = "❤️".repeat(Math.max(0, lives)) || "💔";
+        playMissSound();
+        if (lives <= 0) {
+          gameOver = true;
+        } else {
+          resetApple();
+        }
+      }
+
+      for (let i = particles.length - 1; i >= 0; i--) {
+        const p = particles[i];
+        p.x += p.vx;
+        p.y += p.vy;
+        p.vy += 0.14;
+        p.life -= 0.035;
+        if (p.life <= 0) particles.splice(i, 1);
+      }
+
+      for (let i = popups.length - 1; i >= 0; i--) {
+        const u = popups[i];
+        u.y += u.vy;
+        u.life -= 0.025;
+        if (u.life <= 0) popups.splice(i, 1);
+      }
+    }
+
+    function drawEffects() {
+      for (const p of particles) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, p.life);
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+      for (const u of popups) {
+        ctx.save();
+        ctx.globalAlpha = Math.max(0, u.life);
+        ctx.fillStyle = "#0f172a";
+        ctx.font = "900 24px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(u.text, u.x, u.y);
+        ctx.restore();
+      }
+    }
+
+    function drawGameOver() {
+      if (!gameOver) return;
+      ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#fff";
+      ctx.textAlign = "center";
+      ctx.font = "800 38px system-ui, sans-serif";
+      ctx.fillText("Fin del juego", canvas.width / 2, canvas.height / 2 - 18);
+      ctx.font = "600 20px system-ui, sans-serif";
+      ctx.fillText(`Puntos: ${score} · Haz clic para reintentar`, canvas.width / 2, canvas.height / 2 + 24);
+    }
+
+    function loop() {
+      update();
+      drawBackground();
+      drawApple();
+      drawCat();
+      drawEffects();
+      drawGameOver();
+      requestAnimationFrame(loop);
+    }
+
+    resetApple();
+    loop();
+  </script>
+</body>
+</html>
